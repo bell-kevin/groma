@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 
+<a name="readme-top"></a>
+
 # Groma
 
 CPT-based liquefaction triggering, in a browser tab, with nothing installed
@@ -404,3 +406,6 @@ this as a network service, you must offer its source to your users.
 
 *Comparison table and competitor research verified August 2026. Bundle sizes,
 benchmarks and verification deviations measured on the committed build.*
+
+<p align="right"><a href="#readme-top">back to top</a></p>
+
