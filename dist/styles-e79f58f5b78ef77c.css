@@ -566,3 +566,15 @@ th {
 .colophon p {
   margin: 0 0 0.3rem;
 }
+
+/* The source link is not a new meaning, so it gets no new colour: it takes
+ * the surrounding ink and is marked as a link by its underline alone. */
+.colophon a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.colophon a:hover,
+.colophon a:focus-visible {
+  color: var(--ink-dim);
+}

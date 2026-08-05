@@ -357,9 +357,20 @@ pub fn App() -> impl IntoView {
                 "Settlement after Zhang, Robertson & Brachman (2002). "
                 "LPI after Iwasaki et al. (1978); LSN after van Ballegooy et al. (2014)."
             </p>
+            // The AGPL requires that anyone interacting with this over a
+            // network be offered the source. A licence name alone does not
+            // do that, so the link is part of the licence notice, not a
+            // courtesy.
             <p>
-                "Free software under the AGPL-3.0-only licence. "
-                "Not certified or approved by any regulator or trade body."
+                "Free software under the AGPL-3.0-only licence — "
+                <a
+                    href="https://github.com/bell-kevin/groma"
+                    target="_blank"
+                    rel="noopener"
+                >
+                    "source code"
+                </a>
+                ". Not certified or approved by any regulator or trade body."
             </p>
         </footer>
     }

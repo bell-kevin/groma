@@ -1,0 +1,19 @@
+# The last matching pattern wins, so the general rule comes first and the
+# dist/ exemption after it.
+
+# Source stays normalised to LF in the repository, so a Windows checkout and
+# a Linux CI runner produce identical blobs.
+* text=auto eol=lf
+
+*.png binary
+*.wasm binary
+
+# dist/ is committed build output, and dist/index.html carries subresource
+# integrity hashes computed over the exact bytes of the .js, .css and .wasm
+# beside it. Any end-of-line translation would change those bytes, the hashes
+# would no longer match, and the browser would refuse to load the stylesheet
+# and the glue — a blank page with nothing but a console error to explain it.
+#
+# core.autocrlf is on by default on Windows, so this is not hypothetical.
+# Treat everything under dist/ as binary and never normalise it.
+dist/** -text

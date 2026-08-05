@@ -63,10 +63,41 @@ jobs:
       - name: Install wasm-bindgen-cli
         run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
 
+      # An action step can succeed while producing an empty output if an
+      # output name is wrong, and an empty CHROMEDRIVER fails inside
+      # wasm-bindgen-test-runner with an error that does not name the cause.
+      # Resolve both binaries here, fall back to PATH, and fail loudly with
+      # the reason if neither works.
+      - name: Locate Chrome and chromedriver
+        id: browser
+        run: |
+          chrome='${{ steps.chrome.outputs.chrome-path }}'
+          driver='${{ steps.chrome.outputs.chromedriver-path }}'
+          [ -n "$chrome" ] || chrome=$(command -v chrome || command -v google-chrome || true)
+          [ -n "$driver" ] || driver=$(command -v chromedriver || true)
+
+          echo "chrome=$chrome"
+          echo "chromedriver=$driver"
+
+          if [ ! -x "$chrome" ]; then
+            echo "::error::Chrome not found. setup-chrome produced '${{ steps.chrome.outputs.chrome-path }}' and it is not on PATH."
+            exit 1
+          fi
+          if [ ! -x "$driver" ]; then
+            echo "::error::chromedriver not found. setup-chrome produced '${{ steps.chrome.outputs.chromedriver-path }}' and it is not on PATH."
+            exit 1
+          fi
+
+          "$chrome" --version
+          "$driver" --version
+
+          echo "chrome=$chrome"     >> "$GITHUB_OUTPUT"
+          echo "driver=$driver"     >> "$GITHUB_OUTPUT"
+
       - name: Boundary tests in headless Chrome
         env:
-          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
-          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
+          CHROME_PATH: ${{ steps.browser.outputs.chrome }}
+          CHROMEDRIVER: ${{ steps.browser.outputs.driver }}
         run: cargo test -p groma-app --target wasm32-unknown-unknown --test boundary
 
   build:
@@ -99,15 +130,25 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       # The confidentiality claim in the README depends on the app making no
-      # network requests after load. Fail the build if a fetch, XHR or
-      # WebSocket call appears in the shipped JavaScript glue.
+      # network requests after load. Fail the build if a network API appears
+      # in the shipped JavaScript glue.
+      #
+      # One exception, and only one: wasm-bindgen's generated loader fetches
+      # the .wasm module itself, same-origin, as `fetch(module_or_path)`.
+      # That call site is how the module boots and is present in every
+      # wasm-bindgen bundle. Any other fetch is egress and fails the build.
       - name: Check for network egress in the shipped glue
         run: |
-          if grep -nE '\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b' dist/*.js; then
+          if grep -nE '\b(XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b' dist/*.js; then
             echo "::error::network API found in the shipped bundle"
             exit 1
           fi
-          echo "no network APIs in dist/*.js"
+          if grep -nE '\bfetch\b' dist/*.js \
+            | grep -v 'module_or_path = fetch(module_or_path);'; then
+            echo "::error::unexpected fetch found in the shipped bundle"
+            exit 1
+          fi
+          echo "no unexpected network APIs in dist/*.js"
 
       - uses: actions/upload-artifact@v4
         with:

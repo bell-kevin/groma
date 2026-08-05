@@ -232,8 +232,11 @@ Verified in a real browser, not asserted.
   **zero network requests**. Confirmed by driving the app through a full
   session in headless Chrome with request interception: 4 requests at load, 0
   afterwards, across input changes, exports, share-link generation and error
-  recovery. The build also fails if `fetch`, `XMLHttpRequest`, `WebSocket`,
-  `EventSource` or `sendBeacon` appears in the shipped glue.
+  recovery. The build also fails if `XMLHttpRequest`, `WebSocket`,
+  `EventSource` or `sendBeacon` appears in the shipped glue, or if any `fetch`
+  appears other than the one wasm-bindgen's own loader uses to pull the
+  `.wasm` module from the same origin — that call is how the module boots and
+  is one of the four requests counted above.
 - **Your sounding is never uploaded.** There is no server, no account, no
   telemetry and no analytics.
 - **What persists locally:** the current state — your sounding and all inputs
@@ -260,10 +263,14 @@ the gaps, stated rather than glossed:
   hotel connection has not been measured, and neither has the sweep on a
   five-year-old phone. The sweep is synchronous and will block the main
   thread for however long it takes on the target device.
-- **GitHub Actions has never run.** The workflow is written but unexecuted —
-  no repository exists yet. Expect to fix something on the first push; the
-  most likely candidates are the `setup-chrome` action's output names and the
-  Trunk tarball URL.
+- **The browser-boundary tests are failing in CI.** `test and lint` passes —
+  the format check, both clippy passes, the 213 published cases and the
+  property tests all run green on Actions. The `browser boundary tests` job
+  does not: Chrome and `wasm-bindgen-cli` install correctly and the test
+  binary then fails under `wasm-bindgen-test-runner`. The eight assertions in
+  `app/tests/boundary.rs` cover `localStorage`, the URL fragment and the
+  download chain, so until that job is green those three paths are covered by
+  code review only. Nothing in `core/` is affected.
 - **GitHub Pages at a subpath.** `public_url = "./"` is verified from a server
   root and from the live Pages subpath: all four assets resolve, and the
   `.wasm` is served as `application/wasm`.
@@ -280,11 +287,9 @@ the gaps, stated rather than glossed:
 
 1. Open it in Safari and in Firefox.
 2. Open it on a phone, with the sweep enabled, and see how long it locks up.
-3. Push to GitHub and watch the Actions run fail, then fix it.
+3. Get the `browser boundary tests` job green.
 4. Load a real CPT export from your own rig software and see what the parser
    does with it.
-5. Confirm `public_url` behaves from the Pages subpath — a wrong value shows
-   a blank page and a 404 in the console, and nothing else.
 
 ## Building
 
