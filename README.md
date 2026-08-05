@@ -7,6 +7,8 @@
 CPT-based liquefaction triggering, in a browser tab, with nothing installed
 and nothing uploaded.
 
+https://bell-kevin.github.io/groma/dist/
+
 Implements **Boulanger & Idriss (2014)**, *CPT and SPT based liquefaction
 triggering procedures*, Report No. UCD/CGM-14/01, Center for Geotechnical
 Modeling, University of California, Davis (April 2014). Paste a sounding, get
@@ -406,6 +408,8 @@ this as a network service, you must offer its source to your users.
 
 *Comparison table and competitor research verified August 2026. Bundle sizes,
 benchmarks and verification deviations measured on the committed build.*
+
+https://bell-kevin.github.io/groma/dist/
 
 <p align="right"><a href="#readme-top">back to top</a></p>
 
