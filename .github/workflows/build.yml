@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# The real build. bolt.new cannot compile Rust — StackBlitz WebContainer runs
-# JavaScript and WebAssembly only, and rustc, cargo, trunk and
-# wasm-bindgen-cli are native binaries. So the wasm is built here and the
-# output is committed; bolt.new only serves it.
+# The real build. rustc, cargo, trunk and wasm-bindgen-cli run here; the
+# resulting wasm is committed to dist/ so GitHub Pages can serve it without
+# a build step.
 
 name: build
 
@@ -116,8 +115,8 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-      # dist/ is committed so bolt.new and GitHub Pages can serve it without
-      # a build step. Only on main, and only when it actually changed.
+      # dist/ is committed so GitHub Pages can serve it without a build step.
+      # Only on main, and only when it actually changed.
       - name: Commit dist
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: |

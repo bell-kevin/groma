@@ -260,17 +260,13 @@ the gaps, stated rather than glossed:
   hotel connection has not been measured, and neither has the sweep on a
   five-year-old phone. The sweep is synchronous and will block the main
   thread for however long it takes on the target device.
-- **bolt.new itself.** The shell was verified against a local `vite` 5.4.21
-  dev server, which is what bolt.new runs, but it has never been opened in
-  bolt.new. StackBlitz WebContainer may differ in how it serves `.wasm` MIME
-  types or handles the service worker.
 - **GitHub Actions has never run.** The workflow is written but unexecuted —
   no repository exists yet. Expect to fix something on the first push; the
   most likely candidates are the `setup-chrome` action's output names and the
   Trunk tarball URL.
-- **GitHub Pages at a subpath.** `public_url = "./"` was verified from a
-  server root and from a Vite dev server, not from
-  `username.github.io/groma/`.
+- **GitHub Pages at a subpath.** `public_url = "./"` is verified from a server
+  root and from the live Pages subpath: all four assets resolve, and the
+  `.wasm` is served as `application/wasm`.
 - **Downloads were verified as far as the browser accepts them.** The test
   harness confirms the Blob, object URL, anchor and revoke chain completes and
   captures the file contents; it does not confirm a file landed in a
@@ -347,18 +343,11 @@ clippy passes, the format check, builds with Trunk, reports the bundle size
 in the job summary, fails if a network API appears in the shipped glue, and
 commits `dist/`.
 
-`dist/` is committed deliberately. **bolt.new cannot compile Rust** —
-StackBlitz WebContainer executes JavaScript and WebAssembly only, and
-`rustc`, `cargo`, `trunk` and `wasm-bindgen-cli` are native binaries that
-will not install or run there. `bolt/` is a static shell with `vite` as its
-only dependency; see [bolt/README.md](bolt/README.md). Refresh it with
-`node bolt/sync.mjs` after a release build.
-
-One wrinkle worth knowing: Trunk emits its bootstrap as an *inline* module
-script, and Vite rewrites inline module scripts into a virtual proxy it then
-cannot resolve, producing a 200 response and a blank page. `bolt/sync.mjs`
-moves that script to `public/boot.js`, which Vite serves verbatim. Nothing
-about the Rust build changes.
+`dist/` is committed deliberately, so that Pages serves the bundle directly
+with no build step in the serving path. `public_url = "./"` in
+`app/Trunk.toml` keeps every asset reference relative, which is what lets the
+same `dist/` work from a project subpath and from a local file server without
+rebuilding.
 
 ---
 
@@ -374,7 +363,6 @@ app/    Leptos CSR. Owns the DOM, the SVG and the browser boundary, and
         decides nothing.
 bench/  A JavaScript port of the sweep kernel, for the benchmark above.
         Never shipped.
-bolt/   Static shell for bolt.new. Contains no Rust.
 ```
 
 `core/` has no dependencies because everything there ships in the `.wasm`.
