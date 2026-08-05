@@ -4,3 +4,4 @@ Cargo.lock.bak
 
 # Trunk build output is committed deliberately (see README: bolt.new hosts
 # prebuilt artefacts and cannot compile Rust). Do not ignore /dist.
+.env
