@@ -1,0 +1,61 @@
+[package]
+name = "groma-app"
+description = "Leptos CSR front end for Groma. Owns the DOM and nothing else."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# A library with a thin binary on top, so the browser-boundary tests can
+# import `platform`. An integration test cannot reach into a `main.rs`.
+[lib]
+name = "groma_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "groma-app"
+path = "src/main.rs"
+
+# Versions checked live on crates.io on 2026-08-05 and pinned exactly, so the
+# Actions build and a local build cannot drift.
+[dependencies]
+groma-core = { path = "../core" }
+leptos = { version = "=0.8.20", features = ["csr"] }
+wasm-bindgen = "=0.2.126"
+js-sys = "=0.3.103"
+
+# Feature-gated to exactly the APIs used and no more: every enabled feature
+# is code that can end up in the bundle.
+[dependencies.web-sys]
+version = "=0.3.103"
+features = [
+  "console",
+  "Blob",
+  "BlobPropertyBag",
+  "Document",
+  "Element",
+  "History",
+  "HtmlAnchorElement",
+  "HtmlElement",
+  "Location",
+  "Storage",
+  "Url",
+  "Window",
+]
+
+[dev-dependencies]
+# Published in the same release as wasm-bindgen 0.2.126, web-sys 0.3.103 and
+# js-sys 0.3.103 (2026-06-24). These four move in lockstep and mismatching
+# them fails resolution.
+wasm-bindgen-test = "=0.3.76"
+
+# Debug builds only. This never ships in a release bundle.
+[dependencies.console_error_panic_hook]
+version = "=0.1.7"
+optional = true
+
+[features]
+default = []
+debug-panics = ["dep:console_error_panic_hook"]

@@ -1,0 +1,16 @@
+{
+  "name": "groma-bolt-shell",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "description": "Static shell that serves the prebuilt Groma WebAssembly bundle. Contains no Rust and performs no Rust build.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "vite": "^5.4.0"
+  }
+}

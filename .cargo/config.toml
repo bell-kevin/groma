@@ -1,0 +1,4 @@
+# Browser-boundary tests run under wasm-bindgen-test-runner, which drives a
+# real browser through WebDriver. Everything else is tested natively.
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"

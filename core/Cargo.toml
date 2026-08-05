@@ -1,0 +1,17 @@
+[package]
+name = "groma-core"
+description = "CPT-based liquefaction triggering engine (Boulanger & Idriss 2014). Pure Rust, no dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Deliberately empty. Everything here ships in the .wasm and is paid for on
+# every page load. No serde, no thiserror, no num-traits.
+[dependencies]
+
+# Dev-dependencies never enter the wasm bundle, so there is no austerity here.
+[dev-dependencies]
+proptest = "1"

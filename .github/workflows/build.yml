@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+#
+# The real build. bolt.new cannot compile Rust — StackBlitz WebContainer runs
+# JavaScript and WebAssembly only, and rustc, cargo, trunk and
+# wasm-bindgen-cli are native binaries. So the wasm is built here and the
+# output is committed; bolt.new only serves it.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # rust-toolchain.toml pins the version and the wasm target, so there is
+      # nothing to specify here and no way for CI and a local build to drift.
+      - name: Show toolchain
+        run: |
+          rustc --version
+          cargo --version
+          rustup target list --installed
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      # Linted per target: core's dev-dependencies (proptest) do not build for
+      # wasm, and the app only ever runs on wasm.
+      - name: Clippy (core, native)
+        run: cargo clippy -p groma-core --all-targets -- -D warnings
+
+      - name: Clippy (app, wasm)
+        run: cargo clippy -p groma-app --target wasm32-unknown-unknown -- -D warnings
+
+      # Unit tests, the 213-case published verification, and property tests.
+      - name: Test core
+        run: cargo test -p groma-core -- --nocapture
+
+  browser:
+    name: browser boundary tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: browser-actions/setup-chrome@v1
+        id: chrome
+        with:
+          chrome-version: stable
+          install-chromedriver: true
+
+      - name: Install wasm-bindgen-cli
+        run: cargo install wasm-bindgen-cli --version 0.2.126 --locked
+
+      - name: Boundary tests in headless Chrome
+        env:
+          CHROME_PATH: ${{ steps.chrome.outputs.chrome-path }}
+          CHROMEDRIVER: ${{ steps.chrome.outputs.chromedriver-path }}
+        run: cargo test -p groma-app --target wasm32-unknown-unknown --test boundary
+
+  build:
+    name: build dist
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Trunk
+        run: |
+          wget -qO- https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \
+            | tar -xzf- -C /usr/local/bin
+
+      - name: Build
+        working-directory: app
+        run: trunk build --release
+
+      - name: Report bundle size
+        run: |
+          echo "### Bundle size" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          for f in dist/*.wasm dist/*.js dist/*.css; do
+            raw=$(stat -c%s "$f")
+            gz=$(gzip -9 -c "$f" | wc -c)
+            printf '%-44s %9s bytes  %9s gzipped\n' "$(basename "$f")" "$raw" "$gz" \
+              >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      # The confidentiality claim in the README depends on the app making no
+      # network requests after load. Fail the build if a fetch, XHR or
+      # WebSocket call appears in the shipped JavaScript glue.
+      - name: Check for network egress in the shipped glue
+        run: |
+          if grep -nE '\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b' dist/*.js; then
+            echo "::error::network API found in the shipped bundle"
+            exit 1
+          fi
+          echo "no network APIs in dist/*.js"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+      # dist/ is committed so bolt.new and GitHub Pages can serve it without
+      # a build step. Only on main, and only when it actually changed.
+      - name: Commit dist
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/
+          if git diff --cached --quiet; then
+            echo "dist unchanged"
+          else
+            git commit -m "build: refresh dist/ [skip ci]"
+            git push
+          fi
+
+  pages:
+    name: deploy to GitHub Pages
+    runs-on: ubuntu-latest
+    needs: [build]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,7 @@
+[toolchain]
+# Pinned so the GitHub Actions build and local builds cannot drift.
+# 1.97.1 was the current stable release as of 2026-08-05.
+channel = "1.97.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "default"

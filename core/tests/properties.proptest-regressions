@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 04bd39ded7dd43c6de53b0f3acf03cbfbcaa32e2c9ed46860b0cf57a2d93ea75 # shrinks to q = 251.90246944068465
+cc 73beeefd23bce173d945c6e650bf5525a6c14aad324592e297815c59f93f8799 # shrinks to base_a_max = 0.7542403477487087, increment = 0.01, qc = 10.61442393529857
+cc 732504f147956e0ab813914c8c1bc37eab1b9cccd18ff6cd3b56a689bd2494a0 # shrinks to water_table = 0.0, a_max = 0.0, magnitude = 4.0, gamma_above = 10.0, gamma_below = 10.0, c_fc = 0.0, ic_cutoff = 1.0, area_ratio = 0.5, raw = [(0.01, 0.01, 0.01, None), (0.01, 0.01, 0.01, Some(0.0))]

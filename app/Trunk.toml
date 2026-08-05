@@ -1,0 +1,16 @@
+[build]
+target = "index.html"
+dist = "../dist"
+
+# Relative asset resolution, so the same dist/ works from GitHub Pages at a
+# subpath, from bolt.new's public/ directory, and from a local file server.
+# A wrong value here produces a blank page with a 404 in the console and no
+# other symptom, so this is verified rather than assumed.
+public_url = "./"
+
+[watch]
+watch = ["src", "index.html", "styles.css", "../core/src"]
+
+[serve]
+port = 8080
+open = false

@@ -1,0 +1,568 @@
+/* SPDX-License-Identifier: AGPL-3.0-only
+ *
+ * Colour here is strict semantic encoding, not decoration. There are exactly
+ * four meanings and each has exactly one colour:
+ *
+ *   --trigger    factor of safety at or below 1
+ *   --clear      factor of safety above 1
+ *   --screened   not assessed (Ic above the clay-like cut-off)
+ *   --reference  the FS = 1 threshold and the axes it is read against
+ *
+ * Nothing else is coloured. If a new colour is ever needed, it means a new
+ * meaning has appeared and it belongs in this list.
+ */
+
+:root {
+  --bg: #0d1117;
+  --panel: #151b23;
+  --panel-edge: #232c38;
+  --ink: #d7dee8;
+  --ink-dim: #8b98a9;
+  --ink-faint: #5b6675;
+
+  --trigger: #e5484d;
+  --clear: #3dd68c;
+  --screened: #6e7681;
+  --reference: #d6a44c;
+
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.masthead {
+  padding: 1.25rem 1.5rem 1rem;
+  border-bottom: 1px solid var(--panel-edge);
+}
+
+.masthead h1 {
+  margin: 0;
+  font-size: 1.4rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.subtitle {
+  margin: 0.25rem 0 0;
+  color: var(--ink-dim);
+  font-size: 0.82rem;
+}
+
+.privacy {
+  margin: 0.35rem 0 0;
+  color: var(--clear);
+  font-size: 0.76rem;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 340px) 1fr;
+  gap: 1rem;
+  padding: 1rem 1.5rem 2rem;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: 4px;
+  padding: 1rem;
+}
+
+.panel h2 {
+  margin: 0 0 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.panel h2:not(:first-child) {
+  margin-top: 1.5rem;
+}
+
+/* --- inputs --- */
+
+.field {
+  display: block;
+  margin-bottom: 0.85rem;
+}
+
+.field-label {
+  display: block;
+  font-size: 0.8rem;
+  margin-bottom: 0.2rem;
+}
+
+.field-label .unit {
+  color: var(--ink-faint);
+  font-style: normal;
+  font-family: var(--mono);
+  margin-left: 0.35rem;
+}
+
+.field-hint {
+  display: block;
+  font-size: 0.7rem;
+  color: var(--ink-faint);
+  margin-top: 0.15rem;
+}
+
+input[type="number"],
+textarea {
+  width: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--panel-edge);
+  border-radius: 3px;
+  padding: 0.35rem 0.5rem;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+
+input[type="number"]:focus,
+textarea:focus {
+  outline: 1px solid var(--reference);
+  outline-offset: -1px;
+}
+
+textarea {
+  resize: vertical;
+  line-height: 1.45;
+  font-size: 0.78rem;
+}
+
+.hint {
+  margin: 0 0 0.4rem;
+  font-size: 0.7rem;
+  color: var(--ink-faint);
+  font-family: var(--mono);
+}
+
+/* --- verdict --- */
+
+.summary {
+  margin-bottom: 1rem;
+}
+
+.verdict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.7rem 0.9rem;
+  border-radius: 3px;
+  border-left: 3px solid var(--screened);
+  background: var(--bg);
+}
+
+.verdict-trigger {
+  border-left-color: var(--trigger);
+}
+
+.verdict-clear {
+  border-left-color: var(--clear);
+}
+
+.verdict-label {
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 0.78rem;
+}
+
+.verdict-trigger .verdict-label {
+  color: var(--trigger);
+}
+
+.verdict-clear .verdict-label {
+  color: var(--clear);
+}
+
+.verdict-value {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+}
+
+.verdict-detail {
+  font-family: var(--mono);
+  font-size: 0.76rem;
+  color: var(--ink-dim);
+  flex-basis: 100%;
+}
+
+.counts {
+  margin: 0.4rem 0 0;
+  font-size: 0.74rem;
+  color: var(--ink-faint);
+}
+
+/* --- headline metrics --- */
+
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+.metric {
+  background: var(--bg);
+  border-radius: 3px;
+  padding: 0.55rem 0.75rem;
+  border-left: 3px solid var(--screened);
+}
+
+.metric-moderate {
+  border-left-color: var(--reference);
+}
+
+.metric-severe {
+  border-left-color: var(--trigger);
+}
+
+.metric-value {
+  font-family: var(--mono);
+  font-size: 1.35rem;
+  line-height: 1.1;
+}
+
+.metric-unit {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--ink-dim);
+  margin-left: 0.2rem;
+}
+
+.metric-label {
+  display: block;
+  font-size: 0.68rem;
+  color: var(--ink-faint);
+  margin-top: 0.2rem;
+}
+
+/* --- buttons --- */
+
+.button-row {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.5rem;
+}
+
+button {
+  flex: 1 1 auto;
+  background: var(--bg);
+  color: var(--ink);
+  border: 1px solid var(--panel-edge);
+  border-radius: 3px;
+  padding: 0.4rem 0.6rem;
+  font-family: var(--sans);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+button:hover {
+  border-color: var(--reference);
+}
+
+button:focus-visible {
+  outline: 1px solid var(--reference);
+  outline-offset: 1px;
+}
+
+.button-quiet {
+  color: var(--ink-faint);
+}
+
+.toggle {
+  display: block;
+  font-size: 0.76rem;
+  color: var(--ink-dim);
+  margin-top: 0.5rem;
+}
+
+.toggle input {
+  margin-right: 0.35rem;
+}
+
+.notice {
+  margin: 0.6rem 0 0;
+  padding: 0.45rem 0.6rem;
+  background: var(--bg);
+  border-left: 3px solid var(--reference);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  word-break: break-all;
+}
+
+/* --- chart --- */
+
+.chart {
+  margin: 0 0 1rem;
+}
+
+.chart figcaption {
+  font-size: 0.72rem;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+  margin-bottom: 0.4rem;
+}
+
+.chart svg {
+  width: 100%;
+  height: auto;
+  max-width: 520px;
+  display: block;
+}
+
+.zone-fail {
+  fill: var(--trigger);
+  opacity: 0.07;
+}
+
+.tick line {
+  stroke: var(--panel-edge);
+  stroke-width: 1;
+}
+
+.tick text {
+  fill: var(--ink-faint);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.axis-title {
+  fill: var(--ink-dim);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.unity {
+  stroke: var(--reference);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+.unity-label {
+  fill: var(--reference);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.series {
+  fill: none;
+  stroke: var(--clear);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.marker-trigger {
+  fill: var(--trigger);
+}
+
+.marker-critical circle {
+  fill: none;
+  stroke: var(--trigger);
+  stroke-width: 1.5;
+}
+
+.marker-critical text {
+  fill: var(--trigger);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+/* Depths outside the method's scope. Both use the "not assessed" colour;
+   the dash pattern distinguishes the reason without adding a fifth meaning
+   to the palette. */
+.excluded {
+  stroke: var(--screened);
+  stroke-width: 4;
+  opacity: 0.2;
+}
+
+.excluded-dry {
+  stroke-dasharray: 2 4;
+}
+
+/* --- parametric sweep --- */
+
+.chart-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.chart-sweep svg {
+  max-width: 620px;
+}
+
+.caption-note {
+  color: var(--ink-faint);
+  text-transform: none;
+  letter-spacing: 0;
+  margin-left: 0.5rem;
+}
+
+/* Colour carries one meaning: whether the cell triggers. Opacity carries how
+   far it sits from FS = 1, so the boundary reads as a ridge. No third hue. */
+.sweep-trigger {
+  fill: var(--trigger);
+}
+
+.sweep-clear {
+  fill: var(--clear);
+}
+
+.sweep-void {
+  fill: var(--screened);
+}
+
+.sweep-frame {
+  fill: none;
+  stroke: var(--panel-edge);
+  stroke-width: 1;
+}
+
+/* --- warnings --- */
+
+.warnings ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.warning {
+  border-left: 3px solid var(--screened);
+  background: var(--bg);
+  padding: 0.55rem 0.8rem;
+  margin-bottom: 0.5rem;
+  border-radius: 3px;
+}
+
+.warning p {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.warning-caution {
+  border-left-color: var(--reference);
+}
+
+.warning-note {
+  border-left-color: var(--screened);
+}
+
+.provenance {
+  margin-top: 0.25rem !important;
+  font-family: var(--mono);
+  font-size: 0.68rem !important;
+  color: var(--ink-faint);
+}
+
+/* --- working table --- */
+
+.working {
+  margin-top: 1rem;
+  border-top: 1px solid var(--panel-edge);
+  padding-top: 0.75rem;
+}
+
+.working summary {
+  cursor: pointer;
+  font-size: 0.72rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-dim);
+}
+
+.table-scroll {
+  overflow-x: auto;
+  margin-top: 0.6rem;
+}
+
+table {
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+
+th,
+td {
+  padding: 0.22rem 0.5rem;
+  text-align: right;
+  border-bottom: 1px solid var(--panel-edge);
+}
+
+th {
+  color: var(--ink-dim);
+  font-weight: 500;
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+}
+
+.row-trigger td {
+  color: var(--trigger);
+}
+
+.row-excluded td {
+  color: var(--screened);
+}
+
+/* --- error --- */
+
+.error {
+  border-left: 3px solid var(--trigger);
+  background: var(--bg);
+  padding: 0.8rem 1rem;
+  border-radius: 3px;
+}
+
+.error h2 {
+  color: var(--trigger);
+  margin-top: 0;
+}
+
+.error p {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+/* --- colophon --- */
+
+.colophon {
+  padding: 1rem 1.5rem 2rem;
+  border-top: 1px solid var(--panel-edge);
+  color: var(--ink-faint);
+  font-size: 0.72rem;
+}
+
+.colophon p {
+  margin: 0 0 0.3rem;
+}
