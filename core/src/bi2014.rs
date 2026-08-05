@@ -222,6 +222,33 @@ pub fn probability_of_liquefaction(qc1ncs: f64, csr_75_1atm: f64) -> f64 {
     norm_cdf(-numerator / SIGMA_LN_R)
 }
 
+/// Cyclic stress ratio adjusted to `M = 7.5` and `sigma'_v = 1 atm`, per unit
+/// of peak ground acceleration: Eq. 5.2 with `a_max/g` factored out.
+///
+/// `CSR / (a_max/g) = 0.65 * (sigma_v / sigma'_v) * r_d / (MSF * K_sigma)`
+///
+/// `a_max` appears exactly once in Eq. 5.2, and only there, so everything
+/// else in the triggering calculation is independent of it. Exposing the
+/// coefficient lets [`crate::sweep`] hold an acceleration axis constant for
+/// free rather than re-deriving the entire resistance side per grid cell.
+///
+/// [`csr_75_1atm`] is this multiplied by `a_max/g`, and is the only way the
+/// crate forms a CSR, so the sweep and a standalone analysis evaluate the
+/// identical expression and agree bit for bit.
+#[must_use]
+pub fn csr_75_1atm_per_g(
+    sigma_v_kpa: f64,
+    sigma_v_eff_kpa: f64,
+    rd: f64,
+    msf: f64,
+    k_sigma: f64,
+) -> f64 {
+    if sigma_v_eff_kpa <= 0.0 || msf <= 0.0 || k_sigma <= 0.0 {
+        return f64::NAN;
+    }
+    0.65 * (sigma_v_kpa / sigma_v_eff_kpa) * rd / (msf * k_sigma)
+}
+
 /// Cyclic stress ratio adjusted to `M = 7.5` and `sigma'_v = 1 atm`
 /// (Eq. 5.2).
 ///
@@ -235,10 +262,7 @@ pub fn csr_75_1atm(
     msf: f64,
     k_sigma: f64,
 ) -> f64 {
-    if sigma_v_eff_kpa <= 0.0 || msf <= 0.0 || k_sigma <= 0.0 {
-        return f64::NAN;
-    }
-    0.65 * (sigma_v_kpa / sigma_v_eff_kpa) * a_max_g * rd / (msf * k_sigma)
+    csr_75_1atm_per_g(sigma_v_kpa, sigma_v_eff_kpa, rd, msf, k_sigma) * a_max_g
 }
 
 /// Normalised tip resistance `Q` (Eq. 2.27).

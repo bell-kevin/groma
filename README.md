@@ -15,9 +15,9 @@ Modeling, University of California, Davis (April 2014). Paste a sounding, get
 factor of safety against depth, reconsolidation settlement, LPI and LSN, with
 every intermediate value exposed and every validity boundary flagged.
 
-Written in Rust, compiled to WebAssembly. **This is not faster than
-JavaScript — it is about 2.2× slower.** See [Load cost](#load-cost), where
-that is measured rather than asserted.
+Written in Rust, compiled to WebAssembly. **Being written in Rust is not why
+it is fast, and the language buys you nothing here over JavaScript.** See
+[Load cost](#load-cost), where that is measured rather than asserted.
 
 ---
 
@@ -176,36 +176,60 @@ About **142 KB gzipped**. On a 1 Mbit/s connection that is roughly 1.2
 seconds of download before the first pixel, on top of a cold TLS handshake. A
 JavaScript implementation of the same app would be a fraction of that.
 
-### Rust is slower here, and the number is 2.2×
+### The sweep was 37× slower than it needed to be, and the language was never the problem
 
 The brief for this project said not to sell "written in Rust" as a user-facing
-benefit without a benchmark. Here is the benchmark.
+benefit without a benchmark. Here is the benchmark, and it does not flatter
+the earlier version of this section.
 
-The same sweep kernel — 40 × 40 grid over a 200-reading sounding, two nested
-fixed-point solves per depth — implemented twice and timed in the **same
-Chrome 151 build**:
+An earlier revision of this README reported that the wasm sweep took 451 ms
+against 209 ms for `bench/kernel.js`, and blamed the 2.2× gap on wasm having
+no host `Math.pow`. The measurement was real. The diagnosis was wrong. The
+sweep was not `pow`-bound because wasm's `pow` is slow; it was `pow`-bound
+because it called `pow` roughly forty times more often than the calculation
+requires.
 
-| | best of 3 |
-|---|---|
-| Rust → wasm (`opt-level = "z"`) | 451 ms |
-| Rust → wasm (`opt-level = 3`) | 464 ms |
-| **JavaScript** (`bench/kernel.js`) | **209 ms** |
+`a_max` enters the whole B&I procedure in exactly one place, the cyclic
+stress ratio of Eq. 5.2. Nothing else — not the coupled `I_c` solve, not the
+equivalent clean sand fixed point, not `CRR`, `MSF`, `K_σ`, `r_d` or the Zhang
+strain curves — depends on it. The application sweeps acceleration against
+water table on a 40 × 40 grid, so **39 of every 40 cells were re-deriving a
+resistance profile that could not have changed.** On top of that, the Zhang
+monotone cap re-derived every lower strain level on each call, so a single
+volumetric strain cost up to twenty-one `powf` calls, repeated for every cell.
 
-**JavaScript is 2.2× faster.** Both produce identical results to full double
-precision (governing FS `2.49987641803385` in both), so this is the same work,
-not a rigged comparison. Optimisation level makes no difference.
+The engine now solves the resistance side once per water-table row
+([`analysis::DepthResistance`](core/src/analysis.rs)) and builds the ten Zhang
+levels in one descent ([`settlement::strain_table`](core/src/settlement.rs)).
+Same 40 × 40 grid, same 200-reading sounding, timed in the same process, nine
+interleaved rounds:
 
-The cause is transcendental functions. Isolated, 2 million calls each:
-
-| | wasm | JS |
+| | best | median |
 |---|---|---|
-| `powf` | 62.0 ms | **18.8 ms** |
-| `exp` | **12.0 ms** | 17.7 ms |
+| wasm, before | 501.8 ms | 543.4 ms |
+| **wasm, after** | **13.5 ms** | **14.0 ms** |
+| JavaScript, `bench/kernel.js` | 461.4 ms | 611.5 ms |
+| JavaScript, same hoisting applied | 14.0 ms | 15.2 ms |
 
-V8 calls the host's optimised `Math.pow`; wasm has no host math and carries a
-compiled software implementation. This kernel is `powf`-heavy — the `C_N`
-exponent, `C_σ`, and every Zhang strain level call it — so wasm loses overall
-even though it wins on `exp`.
+**37× faster than it was, and 34× faster than the JavaScript this repository
+ships to compare against.** Every cell is bit-identical to a standalone
+`analyse` at the same inputs, which
+`the_row_path_reproduces_a_per_cell_analysis_bit_for_bit` asserts with no
+tolerance at all across five axis combinations.
+
+**But read the last row.** A JavaScript port with the same hoisting lands at
+14.0 ms against wasm's 13.5 ms. That is a rounding error, not a win. The 2.2×
+this README used to report was never a property of the language: it was a
+property of an algorithm that called `pow` upwards of twelve million times per
+sweep — 13.1 million in `bench/kernel.js`, counted by instrumenting `Math` —
+and at that call density the benchmark measures the engine's `Math.pow` and
+nothing else. Remove the redundant calls and the gap goes with them. **There
+is no language-level performance argument to make here, in either
+direction**, and this README will not invent one now that the numbers happen
+to point the other way.
+
+Isolated transcendentals, 2 million calls each, confirm there is no headroom
+left to win: wasm `powf` 64.1 ms against V8's `Math.pow` 60.2 ms — parity.
 
 Reproduce:
 
@@ -213,6 +237,17 @@ Reproduce:
 cargo test -p groma-app --target wasm32-unknown-unknown --test bench --release -- --nocapture
 node bench/run.mjs /path/to/chrome
 ```
+
+**Measurement caveat.** The table above was produced under Node 22's V8, not
+the Chrome 151 build the rest of this README uses, because no Chrome was
+available on the machine that made the change. The wasm figures agree closely
+across the two (501.8 ms here against 451 ms there for the same committed
+build); the JavaScript ones do not, because Node 22's `Math.pow` is roughly
+three times slower than Chrome 151's. **The wasm numbers therefore transfer
+and the JavaScript ones do not, and both columns should be re-run under
+Chrome 151 before being quoted anywhere else.** The conclusion that survives
+either engine is the 37× — that one is a change in how much arithmetic gets
+done, not in how fast it runs.
 
 **So why Rust?** Because the author chose it, and because the type system and
 the lint configuration (`forbid(unsafe_code)`, `deny(unwrap_used, panic,
@@ -258,11 +293,14 @@ the gaps, stated rather than glossed:
   Firefox, no Safari, no mobile. Safari is the one to watch: it throws on
   `localStorage` access in private browsing, which `platform::save` handles by
   returning `false`, but that path has never actually executed on Safari.
-- **Only one machine, and a fast one.** The 690 ms load and the 451 ms sweep
+- **Only one machine, and a fast one.** The 690 ms load and the 14 ms sweep
   are from localhost on a desktop. Cold-load time over a real 3G or congested
   hotel connection has not been measured, and neither has the sweep on a
-  five-year-old phone. The sweep is synchronous and will block the main
-  thread for however long it takes on the target device.
+  five-year-old phone. The sweep is still synchronous and still blocks the
+  main thread for however long it takes on the target device; at 14 ms that
+  is no longer a dropped frame on this machine, but a phone an order of
+  magnitude slower would still be visibly stalled, and that has not been
+  measured either.
 - **The browser-boundary tests are failing in CI.** `test and lint` passes —
   the format check, both clippy passes, the 213 published cases and the
   property tests all run green on Actions. The `browser boundary tests` job

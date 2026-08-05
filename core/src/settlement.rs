@@ -78,8 +78,11 @@ fn strain_at_level(level: f64, q: f64) -> f64 {
     }
 }
 
-/// Strain at a tabulated level, with monotonicity in the factor of safety
-/// enforced across levels.
+/// The ten tabulated strains for one `q_c1Ncs`, with monotonicity in the
+/// factor of safety enforced across levels. Entry `i` corresponds to
+/// `LEVELS[i]`.
+///
+/// # Why the levels are capped
 ///
 /// A lower factor of safety must never produce less strain. Taken literally,
 /// Appendix A violates that: the FS = 0.6 curve uses branch [A3] above
@@ -97,15 +100,105 @@ fn strain_at_level(level: f64, q: f64) -> f64 {
 ///
 /// This is a deliberate deviation from a literal transcription and is
 /// recorded in the README.
-fn monotone_strain_at_level(level: f64, q: f64) -> f64 {
+///
+/// # Why the whole table at once
+///
+/// The cap is a running minimum down the levels, so every level is available
+/// from a single descent. Deriving one level in isolation means re-deriving
+/// every level below it, which costs up to twenty-one `powf` calls for one
+/// strain value; the descent costs at most nine, because the five branches
+/// that share [A1]'s exponent share one call.
+///
+/// The table depends on `q_c1Ncs` alone, not on the factor of safety, so it
+/// is a constant along any sweep axis that leaves the resistance side alone.
+/// [`crate::sweep`] relies on that.
+#[must_use]
+pub fn strain_table(qc1ncs: f64) -> [f64; 10] {
+    let q = qc1ncs.clamp(Q_MIN, Q_MAX);
+
+    // [A2], [A4], [A6] and [A8] are [A1] evaluated at the same exponent, so
+    // below their breakpoints they are not merely equal to [A1] in value —
+    // they are the same expression, and one call answers all five.
+    let a1 = 102.0 * q.powf(-0.82);
+    let raw = [
+        a1,
+        if q <= 147.0 {
+            a1
+        } else {
+            strain_at_level(0.6, q)
+        },
+        if q <= 110.0 {
+            a1
+        } else {
+            strain_at_level(0.7, q)
+        },
+        if q <= 80.0 {
+            a1
+        } else {
+            strain_at_level(0.8, q)
+        },
+        if q <= 60.0 {
+            a1
+        } else {
+            strain_at_level(0.9, q)
+        },
+        strain_at_level(1.0, q),
+        strain_at_level(1.1, q),
+        strain_at_level(1.2, q),
+        strain_at_level(1.3, q),
+        0.0, // [A14]
+    ];
+
+    let mut out = [0.0_f64; 10];
     let mut cap = f64::INFINITY;
-    for candidate in LEVELS {
-        if candidate > level {
-            break;
-        }
-        cap = cap.min(strain_at_level(candidate, q));
+    for (slot, value) in out.iter_mut().zip(raw) {
+        cap = cap.min(value);
+        *slot = cap;
     }
-    cap.min(strain_at_level(level, q))
+    out
+}
+
+/// Volumetric strain from a table [`strain_table`] already built, by
+/// bracketing and linear interpolation.
+///
+/// This is the whole per-cell cost of settlement once the table is in hand:
+/// no transcendental functions at all.
+#[must_use]
+pub fn strain_from_table(factor_of_safety: f64, table: &[f64; 10]) -> f64 {
+    if factor_of_safety.is_nan() {
+        return f64::NAN;
+    }
+    if factor_of_safety <= FS_SATURATED {
+        return table.first().copied().unwrap_or(f64::NAN);
+    }
+    if factor_of_safety >= FS_NO_STRAIN {
+        return 0.0;
+    }
+
+    // Find the bracketing tabulated levels and interpolate. The initial
+    // bounds are the first and last entries of LEVELS.
+    let mut lower = FS_SATURATED;
+    let mut upper = FS_NO_STRAIN;
+    let mut lower_index = 0_usize;
+    let mut upper_index = LEVELS.len().saturating_sub(1);
+    for (index, level) in LEVELS.into_iter().enumerate() {
+        if level <= factor_of_safety && level > lower {
+            lower = level;
+            lower_index = index;
+        }
+        if level >= factor_of_safety && level < upper {
+            upper = level;
+            upper_index = index;
+        }
+    }
+
+    let at_lower = table.get(lower_index).copied().unwrap_or(f64::NAN);
+    if (upper - lower).abs() < f64::EPSILON {
+        return at_lower;
+    }
+    let at_upper = table.get(upper_index).copied().unwrap_or(f64::NAN);
+    let t = (factor_of_safety - lower) / (upper - lower);
+    at_lower + t * (at_upper - at_lower)
 }
 
 /// Post-liquefaction volumetric strain, percent (Zhang et al. 2002, Fig. 3
@@ -116,41 +209,19 @@ fn monotone_strain_at_level(level: f64, q: f64) -> f64 {
 /// clamped to 33-200 as the paper's bounds require; outside that range the
 /// relations were not fitted.
 ///
-/// See [`monotone_strain_at_level`] for the one place this departs from a
-/// literal reading of Appendix A, and why.
+/// See [`strain_table`] for the one place this departs from a literal reading
+/// of Appendix A, and why.
+///
+/// Evaluating a whole profile, or a sweep, should build the table once per
+/// `q_c1Ncs` with [`strain_table`] and then call [`strain_from_table`] for
+/// each factor of safety. This function is the convenience form for a single
+/// isolated value and does both.
 #[must_use]
 pub fn volumetric_strain_pct(factor_of_safety: f64, qc1ncs: f64) -> f64 {
     if factor_of_safety.is_nan() || qc1ncs.is_nan() {
         return f64::NAN;
     }
-    let q = qc1ncs.clamp(Q_MIN, Q_MAX);
-
-    if factor_of_safety <= FS_SATURATED {
-        return monotone_strain_at_level(FS_SATURATED, q);
-    }
-    if factor_of_safety >= FS_NO_STRAIN {
-        return 0.0;
-    }
-
-    // Find the bracketing tabulated levels and interpolate.
-    let mut lower = FS_SATURATED;
-    let mut upper = FS_NO_STRAIN;
-    for level in LEVELS {
-        if level <= factor_of_safety && level > lower {
-            lower = level;
-        }
-        if level >= factor_of_safety && level < upper {
-            upper = level;
-        }
-    }
-
-    let at_lower = monotone_strain_at_level(lower, q);
-    if (upper - lower).abs() < f64::EPSILON {
-        return at_lower;
-    }
-    let at_upper = monotone_strain_at_level(upper, q);
-    let t = (factor_of_safety - lower) / (upper - lower);
-    at_lower + t * (at_upper - at_lower)
+    strain_from_table(factor_of_safety, &strain_table(qc1ncs))
 }
 
 /// Iwasaki depth weighting for LPI: `w(z) = 10 - 0.5z`, zero below 20 m.
@@ -427,13 +498,14 @@ mod tests {
         assert!(
             literal_at_0_6 > literal_at_0_5,
             "the crossing this cap exists to handle is no longer present; \
-             if Appendix A was re-transcribed, revisit monotone_strain_at_level"
+             if Appendix A was re-transcribed, revisit strain_table"
         );
 
+        let table = strain_table(q);
         // After the cap, order is restored.
-        assert!(monotone_strain_at_level(0.6, q) <= monotone_strain_at_level(0.5, q));
+        assert!(table[1] <= table[0]);
         // And the cap is tight: it clips to the lower-FS value, not below it.
-        assert!((monotone_strain_at_level(0.6, q) - literal_at_0_5).abs() < 1e-12);
+        assert!((table[1] - literal_at_0_5).abs() < 1e-12);
     }
 
     /// The cap must not disturb Appendix A anywhere the fits agree with
@@ -442,11 +514,11 @@ mod tests {
     fn the_monotone_cap_is_inactive_across_most_of_the_domain() {
         let mut clipped = 0usize;
         let mut total = 0usize;
-        for level in LEVELS {
+        for (index, level) in LEVELS.into_iter().enumerate() {
             for step in 0..=167 {
                 let q = Q_MIN + f64::from(step);
                 total += 1;
-                if (monotone_strain_at_level(level, q) - strain_at_level(level, q)).abs() > 1e-12 {
+                if (strain_table(q)[index] - strain_at_level(level, q)).abs() > 1e-12 {
                     clipped += 1;
                 }
             }
@@ -459,6 +531,33 @@ mod tests {
             fraction * 100.0
         );
         assert!(clipped > 0, "the cap never engages; the crossing has gone");
+    }
+
+    /// [`strain_table`] shares one `powf` across the five branches that use
+    /// [A1]'s exponent, and restates their breakpoints in order to do it.
+    /// Those breakpoints now live in two places, so this is the guard: the
+    /// table must equal a literal running minimum over [`strain_at_level`],
+    /// bit for bit, across the whole domain. Not to a tolerance — the
+    /// shortcut is an algebraic identity, so any difference at all means the
+    /// two copies have drifted apart.
+    #[test]
+    fn the_table_is_bit_identical_to_a_literal_running_minimum() {
+        let mut checked = 0usize;
+        for step in 0..=(167 * 8) {
+            let q = Q_MIN + f64::from(step) / 8.0;
+            let table = strain_table(q);
+
+            let mut cap = f64::INFINITY;
+            for (index, level) in LEVELS.into_iter().enumerate() {
+                cap = cap.min(strain_at_level(level, q));
+                assert_eq!(
+                    table[index], cap,
+                    "table diverged from the literal relations at q = {q}, level {level}"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, (167 * 8 + 1) * LEVELS.len());
     }
 
     /// Monotonicity in the factor of safety, swept finely enough to cross

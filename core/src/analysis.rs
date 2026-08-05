@@ -164,6 +164,133 @@ pub struct DepthResult {
     pub iterations: usize,
 }
 
+/// Everything at one depth that does not depend on the peak ground
+/// acceleration or the `I_c` cut-off.
+///
+/// `a_max` enters the B&I procedure in exactly one place, the cyclic stress
+/// ratio of Eq. 5.2, and the `I_c` cut-off only decides whether a depth is
+/// screened out. Everything else — the coupled `I_c` solve, the equivalent
+/// clean sand fixed point, `CRR`, `MSF`, `K_sigma`, `r_d`, and the Zhang
+/// strain curves — is untouched by both.
+///
+/// That is worth naming, because the parametric sweep varies acceleration on
+/// one axis: this is precisely the part it does not have to recompute, and
+/// on a 40 by 40 grid it is 39/40 of the work. See [`crate::sweep`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthResistance {
+    /// Depth below ground surface, metres.
+    pub depth_m: f64,
+    /// Total vertical stress, kPa.
+    pub sigma_v_kpa: f64,
+    /// Hydrostatic pore pressure, kPa.
+    pub u0_kpa: f64,
+    /// Effective vertical stress, kPa.
+    pub sigma_v_eff_kpa: f64,
+    /// Corrected cone tip resistance, kPa.
+    pub qt_kpa: f64,
+    /// Normalised tip resistance used for `I_c`.
+    pub big_q: f64,
+    /// Normalised friction ratio, percent.
+    pub big_f: f64,
+    /// Soil behaviour type index.
+    pub ic: f64,
+    /// Converged stress exponent (Robertson 2009).
+    pub n_exponent: f64,
+    /// Estimated fines content, percent.
+    pub fines_content_pct: f64,
+    /// Overburden correction factor.
+    pub c_n: f64,
+    /// Normalised, overburden-corrected tip resistance.
+    pub qc1n: f64,
+    /// Equivalent clean sand adjustment.
+    pub delta_qc1n: f64,
+    /// Equivalent clean sand normalised tip resistance.
+    pub qc1ncs: f64,
+    /// Shear stress reduction coefficient.
+    pub rd: f64,
+    /// Maximum magnitude scaling factor for this resistance.
+    pub msf_max: f64,
+    /// Magnitude scaling factor.
+    pub msf: f64,
+    /// Overburden correction factor on cyclic resistance.
+    pub k_sigma: f64,
+    /// Cyclic stress ratio per unit of `a_max/g` (Eq. 5.2 with `a_max`
+    /// factored out).
+    pub csr_75_1atm_per_g: f64,
+    /// Cyclic resistance ratio at M 7.5 and 1 atm, deterministic.
+    pub crr_75_1atm: f64,
+    /// Whether this depth sits above the water table, and so is unsaturated.
+    pub above_water_table: bool,
+    /// Zhang volumetric strain, percent, at each tabulated factor-of-safety
+    /// level. See [`crate::settlement::strain_table`].
+    pub strain_table: [f64; 10],
+    /// Iterations the equivalent clean sand loop took.
+    pub iterations: usize,
+}
+
+/// What applying a peak ground acceleration and an `I_c` cut-off to a
+/// [`DepthResistance`] produces.
+///
+/// This is the whole per-cell cost of a sweep: two multiplications, a
+/// division and a table interpolation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthDemand {
+    /// Why this depth was not assessed, if it was not.
+    pub exclusion: Option<Exclusion>,
+    /// Cyclic stress ratio adjusted to M 7.5 and 1 atm.
+    pub csr_75_1atm: f64,
+    /// Factor of safety against triggering. `None` where the depth was
+    /// screened out.
+    pub factor_of_safety: Option<f64>,
+    /// Post-liquefaction volumetric strain, percent. Zero where excluded.
+    pub volumetric_strain_pct: f64,
+}
+
+impl DepthResistance {
+    /// Apply a peak ground acceleration and an `I_c` cut-off.
+    ///
+    /// Deliberately does not compute the probability of liquefaction: that
+    /// needs the normal CDF, and the sweep does not report it. [`analyse`]
+    /// adds it separately.
+    #[must_use]
+    pub fn apply_demand(&self, a_max_g: f64, ic_cutoff: f64) -> DepthDemand {
+        // Being above the water table is checked first because it is the more
+        // fundamental exclusion: unsaturated soil cannot liquefy regardless of
+        // what its soil behaviour type index says.
+        let exclusion = if self.above_water_table {
+            Some(Exclusion::AboveWaterTable)
+        } else if self.ic > ic_cutoff {
+            Some(Exclusion::ClayLike)
+        } else {
+            None
+        };
+
+        let csr_75_1atm = self.csr_75_1atm_per_g * a_max_g;
+
+        let factor_of_safety = if exclusion.is_some() {
+            None
+        } else if csr_75_1atm > 0.0 {
+            Some(self.crr_75_1atm / csr_75_1atm)
+        } else {
+            Some(f64::INFINITY)
+        };
+
+        // Excluded depths contribute no strain: unsaturated soil does not
+        // reconsolidate, and clay-like soil is outside the method.
+        let volumetric_strain_pct = match factor_of_safety {
+            Some(fs) => settlement::strain_from_table(fs, &self.strain_table),
+            None => 0.0,
+        };
+
+        DepthDemand {
+            exclusion,
+            csr_75_1atm,
+            factor_of_safety,
+            volumetric_strain_pct,
+        }
+    }
+}
+
 impl DepthResult {
     /// Whether a factor of safety was produced for this depth.
     #[must_use]
@@ -251,9 +378,15 @@ fn check_range(value: f64, field: &'static str, min: f64, max: f64) -> Result<()
     Ok(())
 }
 
-fn validate_inputs(inputs: &SiteInputs) -> Result<(), CoreError> {
+/// The inputs the resistance side depends on.
+///
+/// Split out from [`validate_inputs`] so [`crate::sweep`] can admit or reject
+/// a whole row of cells without re-checking the two inputs that vary along
+/// it. The two halves partition the fields exactly: every field checked by
+/// [`validate_inputs`] is checked by this or by [`validate_demand_inputs`],
+/// and none by both.
+fn validate_resistance_inputs(inputs: &SiteInputs) -> Result<(), CoreError> {
     check_range(inputs.magnitude, "Moment magnitude", 4.0, 9.5)?;
-    check_range(inputs.a_max_g, "Peak ground acceleration", 0.0, 3.0)?;
     check_range(inputs.water_table_m, "Water table depth", 0.0, 200.0)?;
     check_range(
         inputs.unit_weight_above_kn_m3,
@@ -268,8 +401,62 @@ fn validate_inputs(inputs: &SiteInputs) -> Result<(), CoreError> {
         25.0,
     )?;
     check_range(inputs.c_fc, "C_FC fitting parameter", -1.0, 1.0)?;
-    check_range(inputs.ic_cutoff, "I_c cut-off", 1.0, 4.0)?;
     check_range(inputs.net_area_ratio, "Cone net area ratio", 0.5, 1.0)?;
+    Ok(())
+}
+
+/// The inputs that only affect the demand side, and so vary freely across a
+/// sweep row. See [`validate_resistance_inputs`].
+fn validate_demand_inputs(inputs: &SiteInputs) -> Result<(), CoreError> {
+    check_range(inputs.a_max_g, "Peak ground acceleration", 0.0, 3.0)?;
+    check_range(inputs.ic_cutoff, "I_c cut-off", 1.0, 4.0)?;
+    Ok(())
+}
+
+/// Check a set of site inputs without running an analysis.
+///
+/// # Errors
+///
+/// Returns [`CoreError::OutOfRange`] or [`CoreError::NotFinite`] for the
+/// first field that fails.
+pub fn validate_inputs(inputs: &SiteInputs) -> Result<(), CoreError> {
+    validate_resistance_inputs(inputs)?;
+    validate_demand_inputs(inputs)
+}
+
+/// Check that a profile is structurally usable: non-empty, finite throughout,
+/// and strictly increasing in depth.
+///
+/// None of this depends on the site inputs, so a sweep checks it once rather
+/// than once per grid cell.
+///
+/// # Errors
+///
+/// Returns [`CoreError::EmptyProfile`], [`CoreError::NotFinite`] or
+/// [`CoreError::DepthNotIncreasing`].
+pub fn validate_profile(readings: &[CptReading]) -> Result<(), CoreError> {
+    if readings.is_empty() {
+        return Err(CoreError::EmptyProfile);
+    }
+
+    let mut previous_depth = f64::NEG_INFINITY;
+    for (index, reading) in readings.iter().enumerate() {
+        check_finite(reading.depth_m, "Depth", Some(index))?;
+        check_finite(reading.qc_mpa, "Cone tip resistance", Some(index))?;
+        check_finite(reading.fs_kpa, "Sleeve friction", Some(index))?;
+        if let Some(u2) = reading.u2_kpa {
+            check_finite(u2, "Pore pressure u2", Some(index))?;
+        }
+
+        if reading.depth_m <= previous_depth {
+            return Err(CoreError::DepthNotIncreasing {
+                index,
+                previous_m: previous_depth,
+                found_m: reading.depth_m,
+            });
+        }
+        previous_depth = reading.depth_m;
+    }
     Ok(())
 }
 
@@ -293,16 +480,13 @@ fn total_stress(depth_m: f64, inputs: &SiteInputs) -> f64 {
 /// out-of-range inputs, non-positive effective stress, or a fixed-point loop
 /// that fails to settle.
 pub fn analyse(readings: &[CptReading], inputs: SiteInputs) -> Result<Analysis, CoreError> {
-    if readings.is_empty() {
-        return Err(CoreError::EmptyProfile);
-    }
     validate_inputs(&inputs)?;
+    validate_profile(readings)?;
 
     let mut results = Vec::with_capacity(readings.len());
     let mut warnings: Vec<Warning> = Vec::new();
     let mut any_estimated_fines = false;
     let mut any_missing_u2 = false;
-    let mut previous_depth = f64::NEG_INFINITY;
 
     if !(5.0..=8.5).contains(&inputs.magnitude) {
         warnings.push(Warning::MagnitudeOutsideDatabase {
@@ -310,23 +494,7 @@ pub fn analyse(readings: &[CptReading], inputs: SiteInputs) -> Result<Analysis, 
         });
     }
 
-    for (index, reading) in readings.iter().enumerate() {
-        check_finite(reading.depth_m, "Depth", Some(index))?;
-        check_finite(reading.qc_mpa, "Cone tip resistance", Some(index))?;
-        check_finite(reading.fs_kpa, "Sleeve friction", Some(index))?;
-        if let Some(u2) = reading.u2_kpa {
-            check_finite(u2, "Pore pressure u2", Some(index))?;
-        }
-
-        if reading.depth_m <= previous_depth {
-            return Err(CoreError::DepthNotIncreasing {
-                index,
-                previous_m: previous_depth,
-                found_m: reading.depth_m,
-            });
-        }
-        previous_depth = reading.depth_m;
-
+    for reading in readings {
         let result = analyse_one(reading, &inputs, &mut warnings)?;
 
         if result.fines_content_pct > 0.0 {
@@ -353,12 +521,6 @@ pub fn analyse(readings: &[CptReading], inputs: SiteInputs) -> Result<Analysis, 
 
     for (result, thickness) in results.iter_mut().zip(thicknesses.iter().copied()) {
         result.thickness_m = thickness;
-        // Excluded depths contribute no strain: unsaturated soil does not
-        // reconsolidate, and clay-like soil is outside the method.
-        result.volumetric_strain_pct = match result.factor_of_safety {
-            Some(fs) => settlement::volumetric_strain_pct(fs, result.qc1ncs),
-            None => 0.0,
-        };
         samples.push(StrainSample {
             depth_m: result.depth_m,
             thickness_m: thickness,
@@ -377,15 +539,39 @@ pub fn analyse(readings: &[CptReading], inputs: SiteInputs) -> Result<Analysis, 
     })
 }
 
-fn analyse_one(
-    reading: &CptReading,
-    inputs: &SiteInputs,
-    warnings: &mut Vec<Warning>,
-) -> Result<DepthResult, CoreError> {
-    let depth_m = reading.depth_m;
+/// Vertical stresses at one depth, and whether the depth is saturated.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthStresses {
+    /// Total vertical stress, kPa.
+    pub sigma_v_kpa: f64,
+    /// Hydrostatic pore pressure, kPa.
+    pub u0_kpa: f64,
+    /// Effective vertical stress, kPa.
+    pub sigma_v_eff_kpa: f64,
+    /// Whether this depth sits above the water table, and so is unsaturated.
+    pub above_water_table: bool,
+}
 
+/// The stresses at one depth: the cheap prefix of [`resistance_at_depth`],
+/// carrying no transcendental calls at all.
+///
+/// A depth above the water table is unsaturated, and unsaturated soil is
+/// outside the triggering correlations entirely — it gets no factor of safety
+/// and no strain. So this is not merely the first part of the analysis for
+/// such a depth, it is the whole of it, and [`crate::sweep`] stops here.
+///
+/// [`analyse`] does not: it reports every intermediate at every depth,
+/// whether or not the depth was assessed, because a practitioner checking the
+/// profile by hand expects to see them.
+///
+/// # Errors
+///
+/// Returns [`CoreError::NonPositiveEffectiveStress`] where the water table
+/// leaves no effective stress at this depth.
+pub fn stresses_at_depth(depth_m: f64, inputs: &SiteInputs) -> Result<DepthStresses, CoreError> {
+    let water_table_m = inputs.water_table_m.max(0.0);
     let sigma_v_kpa = total_stress(depth_m, inputs);
-    let u0_kpa = GAMMA_W * (depth_m - inputs.water_table_m.max(0.0)).max(0.0);
+    let u0_kpa = GAMMA_W * (depth_m - water_table_m).max(0.0);
     let sigma_v_eff_kpa = sigma_v_kpa - u0_kpa;
 
     if sigma_v_eff_kpa <= 0.0 {
@@ -394,6 +580,36 @@ fn analyse_one(
             value_kpa: sigma_v_eff_kpa,
         });
     }
+
+    Ok(DepthStresses {
+        sigma_v_kpa,
+        u0_kpa,
+        sigma_v_eff_kpa,
+        above_water_table: depth_m <= water_table_m,
+    })
+}
+
+/// The half of the analysis that does not depend on the peak ground
+/// acceleration or the `I_c` cut-off.
+///
+/// This is where essentially all of the cost is: two nested fixed-point
+/// solves and, with them, every transcendental call the procedure makes.
+///
+/// # Errors
+///
+/// Returns [`CoreError::NonPositiveEffectiveStress`] where the water table
+/// leaves no effective stress at this depth, and propagates the convergence
+/// failures of either fixed-point loop.
+pub fn resistance_at_depth(
+    reading: &CptReading,
+    inputs: &SiteInputs,
+) -> Result<DepthResistance, CoreError> {
+    let depth_m = reading.depth_m;
+
+    let stresses = stresses_at_depth(depth_m, inputs)?;
+    let sigma_v_kpa = stresses.sigma_v_kpa;
+    let u0_kpa = stresses.u0_kpa;
+    let sigma_v_eff_kpa = stresses.sigma_v_eff_kpa;
 
     // Corrected tip resistance. Without u2 this is the raw q_c.
     let qc_kpa = reading.qc_mpa * 1000.0;
@@ -412,18 +628,6 @@ fn analyse_one(
     )?;
 
     let fines_content_pct = bi2014::fc_from_ic(sbt.ic, inputs.c_fc);
-
-    // Two things put a depth outside the method's scope entirely. Being
-    // above the water table is checked first because it is the more
-    // fundamental exclusion: unsaturated soil cannot liquefy regardless of
-    // what its soil behaviour type index says.
-    let exclusion = if depth_m <= inputs.water_table_m.max(0.0) {
-        Some(Exclusion::AboveWaterTable)
-    } else if sbt.ic > inputs.ic_cutoff {
-        Some(Exclusion::ClayLike)
-    } else {
-        None
-    };
 
     // Equivalent clean sand loop. C_N's exponent depends on q_c1Ncs, which
     // depends on q_c1N, which depends on C_N.
@@ -460,69 +664,7 @@ fn analyse_one(
     let msf = bi2014::msf(inputs.magnitude, msf_max);
     let k_sigma = bi2014::k_sigma(sigma_v_eff_kpa, qc1ncs, P_A_KPA);
 
-    let csr_75_1atm = bi2014::csr_75_1atm(
-        sigma_v_kpa,
-        sigma_v_eff_kpa,
-        inputs.a_max_g,
-        rd,
-        msf,
-        k_sigma,
-    );
-    let crr_75_1atm = bi2014::crr_deterministic(qc1ncs);
-
-    let (factor_of_safety, probability) = if exclusion.is_some() {
-        (None, None)
-    } else {
-        let fs = if csr_75_1atm > 0.0 {
-            crr_75_1atm / csr_75_1atm
-        } else {
-            f64::INFINITY
-        };
-        (
-            Some(fs),
-            Some(bi2014::probability_of_liquefaction(qc1ncs, csr_75_1atm)),
-        )
-    };
-
-    // Validity warnings. These are the engine's to decide, not the UI's.
-    if !(bi2014::QC1NCS_MIN..=bi2014::QC1NCS_MAX).contains(&qc1ncs) {
-        warnings.push(Warning::Qc1NcsOutsideCorrelationRange {
-            depth_m,
-            value: qc1ncs,
-        });
-    }
-    if depth_m > CASE_HISTORY_DEPTH_M {
-        warnings.push(Warning::BeyondCaseHistoryDepth { depth_m });
-    }
-    if fines_content_pct > HIGH_FINES_PCT && exclusion.is_none() {
-        warnings.push(Warning::HighFinesContent {
-            depth_m,
-            fines_content_pct,
-        });
-    }
-    if c_n >= bi2014::C_N_MAX {
-        warnings.push(Warning::CnAtCap {
-            depth_m,
-            sigma_v_eff_kpa,
-        });
-    }
-    if k_sigma >= bi2014::K_SIGMA_MAX {
-        warnings.push(Warning::KSigmaAtCap { depth_m });
-    }
-    match exclusion {
-        Some(Exclusion::ClayLike) => warnings.push(Warning::ScreenedOutAsClayLike {
-            depth_m,
-            ic: sbt.ic,
-            cutoff: inputs.ic_cutoff,
-        }),
-        Some(Exclusion::AboveWaterTable) => warnings.push(Warning::AboveWaterTable {
-            depth_m,
-            water_table_m: inputs.water_table_m,
-        }),
-        None => {}
-    }
-
-    Ok(DepthResult {
+    Ok(DepthResistance {
         depth_m,
         sigma_v_kpa,
         u0_kpa,
@@ -541,15 +683,112 @@ fn analyse_one(
         msf_max,
         msf,
         k_sigma,
-        csr_75_1atm,
-        crr_75_1atm,
-        factor_of_safety,
-        probability,
-        // Filled in by the profile pass, which needs the neighbours.
-        volumetric_strain_pct: 0.0,
-        thickness_m: 0.0,
-        exclusion,
+        csr_75_1atm_per_g: bi2014::csr_75_1atm_per_g(
+            sigma_v_kpa,
+            sigma_v_eff_kpa,
+            rd,
+            msf,
+            k_sigma,
+        ),
+        crr_75_1atm: bi2014::crr_deterministic(qc1ncs),
+        above_water_table: stresses.above_water_table,
+        strain_table: settlement::strain_table(qc1ncs),
         iterations,
+    })
+}
+
+/// Validity warnings for one depth. These are the engine's to decide, not
+/// the UI's.
+///
+/// Separate from [`resistance_at_depth`] because the sweep discards warnings
+/// and would otherwise push tens of thousands of them per grid.
+fn collect_warnings(
+    resistance: &DepthResistance,
+    demand: &DepthDemand,
+    inputs: &SiteInputs,
+    warnings: &mut Vec<Warning>,
+) {
+    let depth_m = resistance.depth_m;
+
+    if !(bi2014::QC1NCS_MIN..=bi2014::QC1NCS_MAX).contains(&resistance.qc1ncs) {
+        warnings.push(Warning::Qc1NcsOutsideCorrelationRange {
+            depth_m,
+            value: resistance.qc1ncs,
+        });
+    }
+    if depth_m > CASE_HISTORY_DEPTH_M {
+        warnings.push(Warning::BeyondCaseHistoryDepth { depth_m });
+    }
+    if resistance.fines_content_pct > HIGH_FINES_PCT && demand.exclusion.is_none() {
+        warnings.push(Warning::HighFinesContent {
+            depth_m,
+            fines_content_pct: resistance.fines_content_pct,
+        });
+    }
+    if resistance.c_n >= bi2014::C_N_MAX {
+        warnings.push(Warning::CnAtCap {
+            depth_m,
+            sigma_v_eff_kpa: resistance.sigma_v_eff_kpa,
+        });
+    }
+    if resistance.k_sigma >= bi2014::K_SIGMA_MAX {
+        warnings.push(Warning::KSigmaAtCap { depth_m });
+    }
+    match demand.exclusion {
+        Some(Exclusion::ClayLike) => warnings.push(Warning::ScreenedOutAsClayLike {
+            depth_m,
+            ic: resistance.ic,
+            cutoff: inputs.ic_cutoff,
+        }),
+        Some(Exclusion::AboveWaterTable) => warnings.push(Warning::AboveWaterTable {
+            depth_m,
+            water_table_m: inputs.water_table_m,
+        }),
+        None => {}
+    }
+}
+
+fn analyse_one(
+    reading: &CptReading,
+    inputs: &SiteInputs,
+    warnings: &mut Vec<Warning>,
+) -> Result<DepthResult, CoreError> {
+    let resistance = resistance_at_depth(reading, inputs)?;
+    let demand = resistance.apply_demand(inputs.a_max_g, inputs.ic_cutoff);
+    collect_warnings(&resistance, &demand, inputs, warnings);
+
+    let probability = demand
+        .factor_of_safety
+        .map(|_| bi2014::probability_of_liquefaction(resistance.qc1ncs, demand.csr_75_1atm));
+
+    Ok(DepthResult {
+        depth_m: resistance.depth_m,
+        sigma_v_kpa: resistance.sigma_v_kpa,
+        u0_kpa: resistance.u0_kpa,
+        sigma_v_eff_kpa: resistance.sigma_v_eff_kpa,
+        qt_kpa: resistance.qt_kpa,
+        big_q: resistance.big_q,
+        big_f: resistance.big_f,
+        ic: resistance.ic,
+        n_exponent: resistance.n_exponent,
+        fines_content_pct: resistance.fines_content_pct,
+        c_n: resistance.c_n,
+        qc1n: resistance.qc1n,
+        delta_qc1n: resistance.delta_qc1n,
+        qc1ncs: resistance.qc1ncs,
+        rd: resistance.rd,
+        msf_max: resistance.msf_max,
+        msf: resistance.msf,
+        k_sigma: resistance.k_sigma,
+        csr_75_1atm: demand.csr_75_1atm,
+        crr_75_1atm: resistance.crr_75_1atm,
+        factor_of_safety: demand.factor_of_safety,
+        probability,
+        volumetric_strain_pct: demand.volumetric_strain_pct,
+        // Filled in by the profile pass, which needs the neighbours.
+        thickness_m: 0.0,
+        exclusion: demand.exclusion,
+        iterations: resistance.iterations,
     })
 }
 

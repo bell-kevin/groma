@@ -13,8 +13,12 @@
 //! twenty-metre sounding at 0.5 m spacing is 1600 full analyses, each with
 //! two nested fixed-point solves per depth.
 
-use crate::analysis::{analyse, CptReading, SiteInputs};
+use crate::analysis::{
+    analyse, resistance_at_depth, stresses_at_depth, validate_inputs, validate_profile, CptReading,
+    DepthResistance, SiteInputs,
+};
 use crate::error::CoreError;
+use crate::settlement;
 
 /// Which input a sweep axis varies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +179,120 @@ impl Sweep {
 /// hundred-million-cell request from a URL parameter.
 pub const MAX_CELLS: usize = 10_000;
 
+/// A cell whose parameter combination admits no assessable depth.
+const UNASSESSABLE: Cell = Cell {
+    governing_fs: None,
+    governing_depth_m: None,
+    settlement_mm: f64::NAN,
+    lsn: f64::NAN,
+    lpi: f64::NAN,
+};
+
+/// Whether varying this parameter leaves the resistance side of the analysis
+/// untouched.
+///
+/// `a_max` appears only in the cyclic stress ratio, and the `I_c` cut-off
+/// only decides whether a depth is screened out. Neither touches the coupled
+/// `I_c` solve, the equivalent clean sand fixed point, `CRR`, `MSF`,
+/// `K_sigma` or the Zhang strain curves — which is all of the cost.
+///
+/// Matched exhaustively rather than by pattern, so that adding a parameter is
+/// a decision rather than an omission.
+fn is_demand_only(parameter: Parameter) -> bool {
+    match parameter {
+        Parameter::PeakAcceleration | Parameter::IcCutoff => true,
+        Parameter::WaterTable | Parameter::Magnitude | Parameter::CFc => false,
+    }
+}
+
+/// The resistance side at every depth, for one set of inputs.
+///
+/// Reuses the caller's buffer: a sweep runs this once per row and would
+/// otherwise allocate a profile's worth of results per row.
+///
+/// `None` marks a depth above the water table. Such a depth is unsaturated,
+/// which puts it outside the triggering correlations no matter what else is
+/// true of it: it can never carry a factor of safety and never contributes
+/// strain, so the resistance side is not computed for it at all. The
+/// effective stress is still checked, because a water table that leaves none
+/// is a property of the row rather than of the depth's admissibility.
+fn precompute_row(
+    readings: &[CptReading],
+    inputs: &SiteInputs,
+    row: &mut Vec<Option<DepthResistance>>,
+) -> Result<(), CoreError> {
+    row.clear();
+    for reading in readings {
+        let stresses = stresses_at_depth(reading.depth_m, inputs)?;
+        if stresses.above_water_table {
+            row.push(None);
+        } else {
+            row.push(Some(resistance_at_depth(reading, inputs)?));
+        }
+    }
+    Ok(())
+}
+
+/// One grid cell from a precomputed row.
+///
+/// This must agree bit for bit with [`crate::analysis::Analysis::critical`]
+/// and [`crate::settlement::integrate`] run over the same inputs, which is
+/// what `a_cell_reproduces_the_standalone_analysis_at_the_same_inputs`
+/// checks. The accumulators are therefore stepped in the same order over the
+/// same depths, and the governing depth is taken on a strict improvement so
+/// that ties resolve to the shallowest, as `min_by` does.
+fn cell_from_row(
+    row: &[Option<DepthResistance>],
+    thicknesses: &[f64],
+    a_max_g: f64,
+    ic_cutoff: f64,
+) -> Cell {
+    let mut governing_fs = f64::INFINITY;
+    let mut governing_depth_m = 0.0_f64;
+    let mut found = false;
+    let mut settlement_m = 0.0_f64;
+    let mut lpi = 0.0_f64;
+    let mut lsn = 0.0_f64;
+
+    for (entry, thickness) in row.iter().zip(thicknesses.iter().copied()) {
+        // A depth above the water table contributes nothing to any of the
+        // three accumulators — not a small amount, exactly zero — so it is
+        // skipped rather than added.
+        let Some(resistance) = entry else {
+            continue;
+        };
+        let demand = resistance.apply_demand(a_max_g, ic_cutoff);
+        let depth_m = resistance.depth_m;
+
+        if let Some(fs) = demand.factor_of_safety {
+            if fs.is_finite() && fs < governing_fs {
+                governing_fs = fs;
+                governing_depth_m = depth_m;
+                found = true;
+            }
+            if fs < 1.0 && depth_m <= settlement::LPI_DEPTH_M {
+                lpi += (1.0 - fs) * settlement::lpi_weight(depth_m) * thickness;
+            }
+        }
+
+        let strain_fraction = demand.volumetric_strain_pct / 100.0;
+        settlement_m += strain_fraction * thickness;
+        // The LSN integrand is singular at the surface; guarded as in
+        // `settlement::integrate`.
+        if depth_m > 0.0 {
+            lsn += 1000.0 * strain_fraction / depth_m * thickness;
+        }
+    }
+
+    Cell {
+        governing_fs: found.then_some(governing_fs),
+        governing_depth_m: found.then_some(governing_depth_m),
+        settlement_mm: settlement_m * 1000.0,
+        lsn,
+        lpi,
+    }
+}
+
 /// Run the sweep.
 ///
 /// # Errors
@@ -218,6 +336,87 @@ pub fn sweep(
 
     let mut cells = Vec::with_capacity(total);
 
+    if is_demand_only(x.parameter) {
+        sweep_by_row(readings, base, x, y, &mut cells)?;
+    } else {
+        sweep_cell_by_cell(readings, base, x, y, &mut cells)?;
+    }
+
+    Ok(Sweep { x, y, cells })
+}
+
+/// The fast path: the horizontal axis leaves the resistance side alone, so
+/// each row is solved once and every cell in it is a table lookup.
+///
+/// This is the case the application actually runs — acceleration against
+/// water table — and on its 40 by 40 grid it does 1/40th of the work the
+/// general path would.
+fn sweep_by_row(
+    readings: &[CptReading],
+    base: SiteInputs,
+    x: Axis,
+    y: Axis,
+    cells: &mut Vec<Cell>,
+) -> Result<(), CoreError> {
+    // Neither of these depends on a cell's parameters, so they are done once.
+    // The general path pays for both per cell.
+    validate_profile(readings)?;
+    let depths: Vec<f64> = readings.iter().map(|r| r.depth_m).collect();
+    let thicknesses = settlement::thicknesses(&depths);
+
+    let mut row: Vec<Option<DepthResistance>> = Vec::with_capacity(readings.len());
+
+    for y_index in 0..y.steps {
+        let row_inputs = y.parameter.apply(base, y.value_at(y_index));
+
+        // Solving the row is only worth doing, and only *permitted*, if some
+        // cell in it has admissible inputs. A row where every cell is out of
+        // range must not reach the analysis at all, because the general path
+        // would have rejected those cells before ever touching the profile.
+        let any_admissible = (0..x.steps).any(|x_index| {
+            validate_inputs(&x.parameter.apply(row_inputs, x.value_at(x_index))).is_ok()
+        });
+
+        let solved = if any_admissible {
+            match precompute_row(readings, &row_inputs, &mut row) {
+                Ok(()) => true,
+                // Input-range failures are the sweep's own fault for asking;
+                // a structural failure of the profile is not.
+                Err(
+                    CoreError::OutOfRange { .. } | CoreError::NonPositiveEffectiveStress { .. },
+                ) => false,
+                Err(other) => return Err(other),
+            }
+        } else {
+            false
+        };
+
+        for x_index in 0..x.steps {
+            let inputs = x.parameter.apply(row_inputs, x.value_at(x_index));
+            if !solved || validate_inputs(&inputs).is_err() {
+                cells.push(UNASSESSABLE);
+                continue;
+            }
+            cells.push(cell_from_row(
+                &row,
+                &thicknesses,
+                inputs.a_max_g,
+                inputs.ic_cutoff,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The general path: a full analysis per cell, for axes that move the
+/// resistance side.
+fn sweep_cell_by_cell(
+    readings: &[CptReading],
+    base: SiteInputs,
+    x: Axis,
+    y: Axis,
+    cells: &mut Vec<Cell>,
+) -> Result<(), CoreError> {
     for y_index in 0..y.steps {
         let with_y = y.parameter.apply(base, y.value_at(y_index));
         for x_index in 0..x.steps {
@@ -243,21 +442,16 @@ pub fn sweep(
                     // asking; a structural failure of the profile is not.
                     match error {
                         CoreError::OutOfRange { .. }
-                        | CoreError::NonPositiveEffectiveStress { .. } => cells.push(Cell {
-                            governing_fs: None,
-                            governing_depth_m: None,
-                            settlement_mm: f64::NAN,
-                            lsn: f64::NAN,
-                            lpi: f64::NAN,
-                        }),
+                        | CoreError::NonPositiveEffectiveStress { .. } => {
+                            cells.push(UNASSESSABLE);
+                        }
                         other => return Err(other),
                     }
                 }
             }
         }
     }
-
-    Ok(Sweep { x, y, cells })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -384,6 +578,186 @@ mod tests {
             deep < shallow,
             "settlement did not fall with a deeper water table: {shallow} then {deep}"
         );
+    }
+
+    /// What one cell must be, derived the long way round.
+    fn reference_cell(readings: &[CptReading], inputs: SiteInputs) -> Cell {
+        match analyse(readings, inputs) {
+            Ok(analysis) => {
+                let critical = analysis.critical();
+                Cell {
+                    governing_fs: critical.and_then(|r| r.factor_of_safety),
+                    governing_depth_m: critical.map(|r| r.depth_m),
+                    settlement_mm: analysis.totals.settlement_mm,
+                    lsn: analysis.totals.lsn,
+                    lpi: analysis.totals.lpi,
+                }
+            }
+            Err(CoreError::OutOfRange { .. } | CoreError::NonPositiveEffectiveStress { .. }) => {
+                UNASSESSABLE
+            }
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
+    }
+
+    /// Bitwise, so that NaN compares equal to NaN and a one-ulp drift fails.
+    fn same_bits(a: f64, b: f64) -> bool {
+        a.to_bits() == b.to_bits()
+    }
+
+    fn assert_same_cell(fast: &Cell, reference: &Cell, context: &str) {
+        assert_eq!(
+            fast.governing_fs.is_some(),
+            reference.governing_fs.is_some(),
+            "{context}: disagreed on whether any depth is assessable"
+        );
+        if let (Some(a), Some(b)) = (fast.governing_fs, reference.governing_fs) {
+            assert!(same_bits(a, b), "{context}: governing FS {a} vs {b}");
+        }
+        assert_eq!(
+            fast.governing_depth_m, reference.governing_depth_m,
+            "{context}: governing depth"
+        );
+        assert!(
+            same_bits(fast.settlement_mm, reference.settlement_mm),
+            "{context}: settlement {} vs {}",
+            fast.settlement_mm,
+            reference.settlement_mm
+        );
+        assert!(
+            same_bits(fast.lsn, reference.lsn),
+            "{context}: LSN {} vs {}",
+            fast.lsn,
+            reference.lsn
+        );
+        assert!(
+            same_bits(fast.lpi, reference.lpi),
+            "{context}: LPI {} vs {}",
+            fast.lpi,
+            reference.lpi
+        );
+    }
+
+    /// The row-precompute path must reproduce a per-cell `analyse` exactly,
+    /// on every cell, to the last bit.
+    ///
+    /// This is the entire safety net for the optimisation. The row path
+    /// hoists the resistance side out of the acceleration loop on the
+    /// argument that nothing in it depends on `a_max`; if that argument is
+    /// ever wrong — or a future edit makes it wrong — the sweep would quietly
+    /// report numbers the standalone analysis does not, which is exactly the
+    /// failure this tool cannot afford. A tolerance would hide it, so there
+    /// is none.
+    ///
+    /// The ranges deliberately run off the ends of what the method accepts,
+    /// so that out-of-range cells, all-above-water-table profiles and
+    /// zero-acceleration cells are all compared too.
+    #[test]
+    fn the_row_path_reproduces_a_per_cell_analysis_bit_for_bit() {
+        let readings = profile();
+        let base = SiteInputs::default();
+
+        let cases = [
+            // The grid the application actually runs.
+            (
+                axis(Parameter::PeakAcceleration, 0.05, 0.6, 12),
+                axis(Parameter::WaterTable, 0.0, 8.0, 12),
+            ),
+            // Acceleration running past the 3.0 g ceiling, and down to zero.
+            (
+                axis(Parameter::PeakAcceleration, 0.0, 3.5, 9),
+                axis(Parameter::WaterTable, 0.5, 4.0, 5),
+            ),
+            // A water table below the whole sounding: nothing is saturated.
+            (
+                axis(Parameter::PeakAcceleration, 0.1, 0.5, 6),
+                axis(Parameter::WaterTable, 10.0, 30.0, 5),
+            ),
+            // The other demand-only axis, against a resistance-side axis.
+            (
+                axis(Parameter::IcCutoff, 0.8, 4.2, 9),
+                axis(Parameter::Magnitude, 5.0, 8.0, 5),
+            ),
+            (
+                axis(Parameter::IcCutoff, 1.8, 3.0, 6),
+                axis(Parameter::CFc, -0.29, 0.29, 5),
+            ),
+        ];
+
+        for (x, y) in cases {
+            assert!(
+                is_demand_only(x.parameter),
+                "this case does not exercise the row path"
+            );
+            let fast = sweep(&readings, base, x, y).unwrap();
+
+            for y_index in 0..y.steps {
+                for x_index in 0..x.steps {
+                    let inputs = x.parameter.apply(
+                        y.parameter.apply(base, y.value_at(y_index)),
+                        x.value_at(x_index),
+                    );
+                    let context = format!(
+                        "{:?}={} {:?}={}",
+                        x.parameter,
+                        x.value_at(x_index),
+                        y.parameter,
+                        y.value_at(y_index)
+                    );
+                    assert_same_cell(
+                        fast.cell(x_index, y_index).unwrap(),
+                        &reference_cell(&readings, inputs),
+                        &context,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The two paths must also agree on when to give up, not only on values.
+    #[test]
+    fn both_paths_fail_alike_on_a_malformed_profile() {
+        let broken = vec![
+            CptReading {
+                depth_m: 1.0,
+                qc_mpa: 3.0,
+                fs_kpa: 25.0,
+                u2_kpa: None,
+            },
+            CptReading {
+                depth_m: 0.5, // out of order
+                qc_mpa: 3.0,
+                fs_kpa: 25.0,
+                u2_kpa: None,
+            },
+        ];
+        let base = SiteInputs::default();
+
+        // Row path (acceleration on x) and cell path (water table on x).
+        let row = sweep(
+            &broken,
+            base,
+            axis(Parameter::PeakAcceleration, 0.1, 0.5, 4),
+            axis(Parameter::WaterTable, 0.5, 3.0, 4),
+        );
+        let cell = sweep(
+            &broken,
+            base,
+            axis(Parameter::WaterTable, 0.5, 3.0, 4),
+            axis(Parameter::PeakAcceleration, 0.1, 0.5, 4),
+        );
+        assert!(matches!(row, Err(CoreError::DepthNotIncreasing { .. })));
+        assert!(matches!(cell, Err(CoreError::DepthNotIncreasing { .. })));
+
+        assert!(matches!(
+            sweep(
+                &[],
+                base,
+                axis(Parameter::PeakAcceleration, 0.1, 0.5, 4),
+                axis(Parameter::WaterTable, 0.5, 3.0, 4),
+            ),
+            Err(CoreError::EmptyProfile)
+        ));
     }
 
     #[test]
